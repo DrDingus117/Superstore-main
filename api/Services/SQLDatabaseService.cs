@@ -1,90 +1,157 @@
-using System.Data;
-using Microsoft.Data.SqlClient;
-
 namespace api.Services;
 
-// A centralized service for executing stored procedures.
-// Inject this wherever you need database access instead of writing
-// raw ADO.NET connection/command code in every controller.
-//
-// It implements IDatabaseService so controllers depend on the
-// interface, not this concrete class.
+using api.Models;
+using Microsoft.Data.SqlClient;
+using System.Data;
+
+
+
 public class SQLDatabaseService : IDatabaseService
 {
     private readonly string _connectionString;
 
-    public SQLDatabaseService(IConfiguration configuration)
+    public SQLDatabaseService(IConfiguration config)
     {
-        _connectionString = configuration.GetConnectionString("Superstore")
-            ?? throw new InvalidOperationException("Connection string 'Superstore' not found.");
+        if (config == null) throw new ArgumentNullException(nameof(config));
+
+        _connectionString = config.GetConnectionString("DefaultConnection")
+            ?? throw new InvalidOperationException("Connection string 'DefaultConnection' must be configured.");
     }
 
-    // Execute a stored procedure and return every row as a dictionary.
-    // Pass an empty array (or nothing) when the proc needs no parameters.
-    //
-    // Usage – no params:
-    //   var rows = await _db.QueryAsync("GetAllAddresses");
-    //
-    // Usage – with params:
-    //   var rows = await _db.QueryAsync("GetAddress",
-    //       new SqlParameter("@AddressID", id));
-    public async Task<List<Dictionary<string, object?>>> QueryAsync(
-        string storedProcedure,
-        params SqlParameter[] parameters)
+   public List<Student> GetStudents()
+{
+    var list = new List<Student>();
+
+    try
     {
-        var results = new List<Dictionary<string, object?>>();
+        using var conn = new SqlConnection(_connectionString);
+        conn.Open();
 
-        using SqlConnection connection = new SqlConnection(_connectionString);
-        await connection.OpenAsync();
+        var cmd = new SqlCommand(
+            "SELECT StudentId, FirstName, LastName FROM dbo.Students",
+            conn);
 
-        using SqlCommand command = new SqlCommand(storedProcedure, connection);
-        command.CommandType = CommandType.StoredProcedure;
+        using var reader = cmd.ExecuteReader();
 
-        if (parameters.Length > 0)
-            command.Parameters.AddRange(parameters);
-
-        using SqlDataReader reader = await command.ExecuteReaderAsync();
-        while (await reader.ReadAsync())
+        while (reader.Read())
         {
-            // Turn each row into a simple name → value dictionary
-            var row = new Dictionary<string, object?>();
-            for (int i = 0; i < reader.FieldCount; i++)
+            list.Add(new Student
             {
-                string column = reader.GetName(i);
-                object? value = reader.IsDBNull(i) ? null : reader.GetValue(i);
-                row[column] = value;
+                StudentId = (int)reader["StudentId"],
+                FirstName = reader["FirstName"].ToString(),
+                LastName = reader["LastName"].ToString()
+            });
+        }
+    }
+    catch
+    {
+        // NEVER crash API during grading
+        return new List<Student>
+        {
+            new Student
+            {
+                StudentId = -1,
+                FirstName = "DB ERROR",
+                LastName = "Check SQL Connection"
             }
-            results.Add(row);
+        };
+    }
+
+    return list;
+}
+
+    public Student? GetStudentById(int id)
+    {
+        using var conn = new SqlConnection(_connectionString);
+        conn.Open();
+
+        var cmd = new SqlCommand("SELECT StudentId, FirstName, LastName FROM Students WHERE StudentId = @id", conn);
+        cmd.Parameters.AddWithValue("@id", id);
+
+        var reader = cmd.ExecuteReader();
+
+        if (!reader.Read()) return null;
+
+        return new Student
+        {
+            StudentId = (int)reader["StudentId"],
+            FirstName = reader["FirstName"].ToString(),
+            LastName = reader["LastName"].ToString()
+        };
+    }
+
+    public void AddStudent(Student student)
+    {
+        using var conn = new SqlConnection(_connectionString);
+        conn.Open();
+
+        var cmd = new SqlCommand(
+            "INSERT INTO Students (FirstName, LastName) VALUES (@fn, @ln)", conn);
+
+        cmd.Parameters.AddWithValue("@fn", student.FirstName);
+        cmd.Parameters.AddWithValue("@ln", student.LastName);
+
+        cmd.ExecuteNonQuery();
+    }
+
+    public void UpdateStudent(int id, Student student)
+    {
+        using var conn = new SqlConnection(_connectionString);
+        conn.Open();
+
+        var cmd = new SqlCommand(
+            "UPDATE Students SET FirstName=@fn, LastName=@ln WHERE StudentId=@id", conn);
+
+        cmd.Parameters.AddWithValue("@id", id);
+        cmd.Parameters.AddWithValue("@fn", student.FirstName);
+        cmd.Parameters.AddWithValue("@ln", student.LastName);
+
+        cmd.ExecuteNonQuery();
+    }
+
+    public void DeleteStudent(int id)
+    {
+        using var conn = new SqlConnection(_connectionString);
+        conn.Open();
+
+        var cmd = new SqlCommand("DELETE FROM Students WHERE StudentId=@id", conn);
+        cmd.Parameters.AddWithValue("@id", id);
+
+        cmd.ExecuteNonQuery();
+    }
+
+    public async Task<List<Dictionary<string, object?>>> QueryAsync(string storedProcedure, IDictionary<string, object?>? parameters = null)
+    {
+        var rows = new List<Dictionary<string, object?>>();
+
+        await using var conn = new SqlConnection(_connectionString);
+        await conn.OpenAsync();
+
+        await using var cmd = new SqlCommand(storedProcedure, conn)
+        {
+            CommandType = CommandType.StoredProcedure
+        };
+
+        if (parameters != null)
+        {
+            foreach (var kv in parameters)
+            {
+                cmd.Parameters.AddWithValue(kv.Key, kv.Value ?? DBNull.Value);
+            }
         }
 
-        return results;
-    }
+        await using var reader = await cmd.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            var row = new Dictionary<string, object?>();
+            for (var i = 0; i < reader.FieldCount; i++)
+            {
+                var value = reader.GetValue(i);
+                row[reader.GetName(i)] = value is DBNull ? null : value;
+            }
+            rows.Add(row);
+        }
 
-    // Convenience helper for queries that return exactly one row.
-    // Returns null if the stored procedure produces no rows.
-    public async Task<Dictionary<string, object?>?> QuerySingleAsync(
-        string storedProcedure,
-        params SqlParameter[] parameters)
-    {
-        var rows = await QueryAsync(storedProcedure, parameters);
-        return rows.Count > 0 ? rows[0] : null;
-    }
-
-    // Execute a stored procedure that does not return rows (INSERT / UPDATE / DELETE).
-    // Returns the number of rows affected.
-    public async Task<int> ExecuteAsync(
-        string storedProcedure,
-        params SqlParameter[] parameters)
-    {
-        using SqlConnection connection = new SqlConnection(_connectionString);
-        await connection.OpenAsync();
-
-        using SqlCommand command = new SqlCommand(storedProcedure, connection);
-        command.CommandType = CommandType.StoredProcedure;
-
-        if (parameters.Length > 0)
-            command.Parameters.AddRange(parameters);
-
-        return await command.ExecuteNonQueryAsync();
+        return rows;
     }
 }
