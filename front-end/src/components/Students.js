@@ -4,7 +4,7 @@ export default function Students() {
     const [students, setStudents] = useState([]);
 
     useEffect(() => {
-        fetch("http://localhost:5014/api/student")
+       fetch("http://localhost:5014/api/addresses")
             .then(res => res.json())
             .then(data => setStudents(data))
             .catch(err => console.log("API error:", err));

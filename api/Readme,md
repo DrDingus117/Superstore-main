@@ -1,3 +1,5 @@
 You have to run dotnet bin/Debug/net8.0/api.dll 
 
 I can fix it thursday 
+
+Also change http://localhost:5000/api/students to http://localhost:5000/api/addresses
